@@ -77,18 +77,13 @@ body {
   gap: 0.75rem;
 }
 
-.brand-logo {
-  width: 40px;
-  height: 40px;
-  background: linear-gradient(135deg, var(--primary), hsl(200, 85%, 55%));
-  border-radius: var(--radius-md);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: white;
-  font-weight: 700;
-  font-size: 1.25rem;
-  box-shadow: 0 4px 10px rgba(0, 114, 255, 0.2);
+.brand-logo-img {
+  height: 38px;
+  width: auto;
+  max-width: 170px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
 }
 
 .brand-title {
@@ -963,10 +958,9 @@ code {
     justify-content: flex-start;
   }
 
-  .brand-logo {
-    width: 36px;
-    height: 36px;
-    font-size: 1.1rem;
+  .brand-logo-img {
+    height: 30px;
+    max-width: 130px;
   }
 
   .brand-title {

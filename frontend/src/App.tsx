@@ -463,7 +463,7 @@ export default function App() {
     <div className="app-container">
       <header className="app-header">
         <div className="brand">
-          <div className="brand-logo">LM</div>
+          <img src="/logo.png" alt="Enaex" className="brand-logo-img" />
           <div>
             <h1 className="brand-title">Solicitud de Licencia</h1>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Módulo Administrativo y de Configuración</span>
