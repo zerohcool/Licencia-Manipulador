@@ -153,7 +153,7 @@ export default function App() {
   const [loadingMessage, setLoadingMessage] = useState('');
   const [apiError, setApiError] = useState<string | null>(null);
 
-  // Estados de generación directa en cliente y Supabase
+  // Estados de generación directa en cliente y Google Sheets/Drive
   const [downloadBlobUrl, setDownloadBlobUrl] = useState<string | null>(null);
   const [downloadFilename, setDownloadFilename] = useState<string>('Solicitud_Licencia.docm');
 
@@ -353,7 +353,7 @@ export default function App() {
     if (!config) return;
     setLoading(true);
     setApiError(null);
-    setLoadingMessage('Guardando registro de la solicitud en Supabase...');
+    setLoadingMessage('Guardando registro de la solicitud en Google Sheets...');
 
     // Buscar información extendida para el Mail Merge
     const hsecA = config.hsecProfessionals.find(h => h.id === formData.hsecAId);
@@ -396,7 +396,7 @@ export default function App() {
     };
 
     try {
-      // 1. Guardar registro en Supabase (tabla solicitudes_licencia)
+      // 1. Guardar registro en Google Sheets (hoja Solicitudes)
       await saveSolicitudRecord({
         rut: formData.Rut_,
         nombre_completo: formData.Nombre_Completo,
@@ -408,8 +408,8 @@ export default function App() {
         datos_formulario: payload
       });
 
-      // 2. Obtener plantilla activa (.docm) desde Supabase
-      setLoadingMessage('Obteniendo plantilla oficial desde Supabase...');
+      // 2. Obtener plantilla activa (.docm) desde Google Drive
+      setLoadingMessage('Obteniendo plantilla oficial desde Google Drive...');
       const tpl = await getActiveTemplate();
 
       // 3. Rellenar campos MERGEFIELD directamente en el navegador
@@ -976,7 +976,7 @@ export default function App() {
                         <span>✓</span> ¡Documento Generado Exitosamente!
                       </h2>
                       <p className="step-subtitle">
-                        La solicitud ha sido registrada en Supabase y el archivo oficial Word (.docm) ha sido generado con todos los datos combinados.
+                        La solicitud ha sido registrada en Google Sheets y el archivo oficial Word (.docm) ha sido generado con todos los datos combinados.
                       </p>
                       
                       <div className="result-container" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem', marginTop: '1.5rem' }}>
@@ -1081,7 +1081,7 @@ export default function App() {
                               <div style={{ color: 'var(--text-primary)' }}>{selectedHsecA?.name}</div>
                             </div>
                             <div style={{ marginTop: '0.5rem', padding: '0.5rem', background: '#ecfdf5', borderRadius: '6px', color: '#065f46', fontSize: '0.8rem' }}>
-                              ✓ Registro guardado en Supabase (Disponible en Historial de Registros)
+                              ✓ Registro guardado en Google Sheets (Disponible en Historial de Registros)
                             </div>
                           </div>
                         </div>

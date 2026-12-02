@@ -1,7 +1,10 @@
-import { supabase } from './supabaseClient';
 import PizZip from 'pizzip';
 import defaultConfig from '../data/defaultConfig.json';
 import { DEFAULT_TEMPLATE_BASE64 } from '../data/defaultTemplateBase64';
+
+const GOOGLE_SCRIPT_URL =
+  import.meta.env.VITE_GOOGLE_SCRIPT_URL ||
+  'https://script.google.com/macros/s/AKfycbxTS5LwaTwAcvUNRFFBYIJOk4p-Vh9GHVe09cTgHbBFynRkB-LKR8pP-f8gTzqpv93W/exec';
 
 export interface AppConfig {
   documentTypes: any[];
@@ -23,89 +26,113 @@ export interface SolicitudRecord {
   datos_formulario: Record<string, any>;
 }
 
-/**
- * 1. Cargar Configuración Global directamente desde Supabase
- */
-export async function getRemoteConfig(): Promise<{ config: AppConfig; source: 'supabase' | 'local' }> {
-  try {
-    const { data, error } = await supabase
-      .from('licencia_configuracion')
-      .select('config')
-      .eq('id', 'global')
-      .maybeSingle();
+async function apiGet<T = any>(action: string): Promise<T> {
+  const url = `${GOOGLE_SCRIPT_URL}?action=${encodeURIComponent(action)}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    redirect: 'follow'
+  });
+  if (!res.ok) {
+    throw new Error(`Error HTTP ${res.status} al consultar Google Sheets`);
+  }
+  return res.json();
+}
 
-    if (!error && data && data.config) {
-      return { config: data.config as AppConfig, source: 'supabase' };
+async function apiPost<T = any>(payload: Record<string, any>): Promise<T> {
+  const res = await fetch(GOOGLE_SCRIPT_URL, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8'
+    },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    throw new Error(`Error HTTP ${res.status} al guardar en Google Sheets`);
+  }
+  return res.json();
+}
+
+function decodeBase64ToUint8Array(base64: string): Uint8Array {
+  const byteCharacters = atob(base64);
+  const byteNumbers = new Array(byteCharacters.length);
+  for (let i = 0; i < byteCharacters.length; i++) {
+    byteNumbers[i] = byteCharacters.charCodeAt(i);
+  }
+  return new Uint8Array(byteNumbers);
+}
+
+function encodeUint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    chunks.push(String.fromCharCode.apply(null, Array.from(slice)));
+  }
+  return btoa(chunks.join(''));
+}
+
+/**
+ * 1. Cargar Configuración Global directamente desde Google Sheets
+ */
+export async function getRemoteConfig(): Promise<{ config: AppConfig; source: 'google' | 'local' }> {
+  try {
+    const data = await apiGet<{ success: boolean; config?: AppConfig | null }>('getConfig');
+    if (data?.success && data.config) {
+      return { config: data.config, source: 'google' };
     }
   } catch (err) {
-    console.warn('[DataService] Error consultando config en Supabase:', err);
+    console.warn('[DataService] Error consultando config en Google Sheets:', err);
   }
 
   return { config: defaultConfig as unknown as AppConfig, source: 'local' };
 }
 
 /**
- * 2. Guardar Configuración Global directamente en Supabase
+ * 2. Guardar Configuración Global directamente en Google Sheets
  */
 export async function saveRemoteConfig(newConfig: AppConfig): Promise<{ success: boolean; error?: string }> {
   try {
-    const { error } = await supabase
-      .from('licencia_configuracion')
-      .upsert({
-        id: 'global',
-        config: newConfig,
-        updated_at: new Date().toISOString()
-      });
+    const data = await apiPost<{ success: boolean; error?: string }>({
+      action: 'saveConfig',
+      config: newConfig
+    });
 
-    if (error) {
-      return { success: false, error: error.message };
+    if (!data?.success) {
+      return { success: false, error: data?.error || 'Error al guardar configuración en Google Sheets.' };
     }
     return { success: true };
   } catch (err: any) {
-    return { success: false, error: err.message || 'Error de conexión con Supabase.' };
+    return { success: false, error: err.message || 'Error de conexión con Google Sheets.' };
   }
 }
 
 /**
- * 3. Obtener Plantilla Activa (.docm / .docx) desde Supabase
+ * 3. Obtener Plantilla Activa (.docm / .docx) desde Google Drive
  */
 export async function getActiveTemplate(): Promise<{ filename: string; binary: Uint8Array }> {
   try {
-    const { data, error } = await supabase
-      .from('licencia_plantillas')
-      .select('filename, archivo_base64')
-      .eq('id', 'default')
-      .maybeSingle();
+    const data = await apiGet<{ success: boolean; filename?: string; archivo_base64?: string | null }>('getTemplate');
 
-    if (!error && data && data.archivo_base64) {
-      const byteCharacters = atob(data.archivo_base64);
-      const byteNumbers = new Array(byteCharacters.length);
-      for (let i = 0; i < byteCharacters.length; i++) {
-        byteNumbers[i] = byteCharacters.charCodeAt(i);
-      }
+    if (data?.success && data.archivo_base64) {
       return {
         filename: data.filename || 'Documentos_Plantilla.docm',
-        binary: new Uint8Array(byteNumbers)
+        binary: decodeBase64ToUint8Array(data.archivo_base64)
       };
     }
   } catch (err) {
-    console.warn('[DataService] Error obteniendo plantilla desde Supabase, usando respaldo local:', err);
+    console.warn('[DataService] Error obteniendo plantilla desde Google Drive, usando respaldo local:', err);
   }
 
   // Respaldo local integrado
-  const byteCharacters = atob(DEFAULT_TEMPLATE_BASE64);
-  const byteNumbers = new Array(byteCharacters.length);
-  for (let i = 0; i < byteCharacters.length; i++) {
-    byteNumbers[i] = byteCharacters.charCodeAt(i);
-  }
   return {
     filename: 'Documentos_Plantilla.docm',
-    binary: new Uint8Array(byteNumbers)
+    binary: decodeBase64ToUint8Array(DEFAULT_TEMPLATE_BASE64)
   };
 }
 
 /**
- * 4. Subir Nueva Plantilla (.docm / .docx) directamente a Supabase
+ * 4. Subir Nueva Plantilla (.docm / .docx) directamente a Google Drive
  */
 export async function uploadActiveTemplate(file: File): Promise<{ success: boolean; filename: string; error?: string }> {
   try {
@@ -132,32 +159,25 @@ export async function uploadActiveTemplate(file: File): Promise<{ success: boole
       cleanBytes = new Uint8Array(arrayBuffer);
     }
 
-    let binaryStr = '';
-    for (let i = 0; i < cleanBytes.byteLength; i++) {
-      binaryStr += String.fromCharCode(cleanBytes[i]);
-    }
-    const base64 = btoa(binaryStr);
+    const base64 = encodeUint8ArrayToBase64(cleanBytes);
 
-    const { error } = await supabase
-      .from('licencia_plantillas')
-      .upsert({
-        id: 'default',
-        filename: 'Documentos_Plantilla.docm',
-        archivo_base64: base64,
-        updated_at: new Date().toISOString()
-      });
+    const data = await apiPost<{ success: boolean; filename?: string; error?: string }>({
+      action: 'uploadTemplate',
+      filename: 'Documentos_Plantilla.docm',
+      archivo_base64: base64
+    });
 
-    if (error) {
-      return { success: false, filename: file.name, error: error.message };
+    if (!data?.success) {
+      return { success: false, filename: file.name, error: data?.error || 'Error al guardar plantilla en Google Drive.' };
     }
-    return { success: true, filename: 'Documentos_Plantilla.docm' };
+    return { success: true, filename: data.filename || 'Documentos_Plantilla.docm' };
   } catch (err: any) {
-    return { success: false, filename: file.name, error: err.message || 'Error al guardar plantilla en Supabase.' };
+    return { success: false, filename: file.name, error: err.message || 'Error al guardar plantilla en Google Drive.' };
   }
 }
 
 /**
- * 5. Guardar Registro de Solicitud en Supabase
+ * 5. Guardar Registro de Solicitud en Google Sheets
  */
 export async function saveSolicitudRecord(record: {
   rut: string;
@@ -170,67 +190,53 @@ export async function saveSolicitudRecord(record: {
   datos_formulario: Record<string, any>;
 }): Promise<{ success: boolean; id?: string; error?: string }> {
   try {
-    const { data, error } = await supabase
-      .from('solicitudes_licencia')
-      .insert([{
-        rut: record.rut,
-        nombre_completo: record.nombre_completo,
-        empresa: record.empresa,
-        faena: record.faena,
-        comuna: record.comuna,
-        cargo_desempeno: record.cargo_desempeno,
-        motivo_solicitud: record.motivo_solicitud,
-        datos_formulario: record.datos_formulario,
-        created_at: new Date().toISOString()
-      }])
-      .select('id')
-      .single();
+    const data = await apiPost<{ success: boolean; id?: string; error?: string }>({
+      action: 'saveSolicitud',
+      record
+    });
 
-    if (error) {
-      console.error('[DataService] Error al guardar en solicitudes_licencia:', error);
-      return { success: false, error: error.message };
+    if (!data?.success) {
+      console.error('[DataService] Error al guardar en Google Sheets:', data?.error);
+      return { success: false, error: data?.error || 'Error al guardar en Google Sheets.' };
     }
 
-    return { success: true, id: data?.id };
+    return { success: true, id: data.id };
   } catch (err: any) {
     return { success: false, error: err.message };
   }
 }
 
 /**
- * 6. Consultar Todos los Registros de Solicitudes desde Supabase
+ * 6. Consultar Todos los Registros de Solicitudes desde Google Sheets
  */
-export async function getSolicitudesRecords(): Promise<{ success: boolean; data: SolicitudRecord[]; source: 'supabase' | 'local' }> {
+export async function getSolicitudesRecords(): Promise<{ success: boolean; data: SolicitudRecord[]; source: 'google' | 'local' }> {
   try {
-    const { data, error } = await supabase
-      .from('solicitudes_licencia')
-      .select('*')
-      .order('created_at', { ascending: false });
+    const res = await apiGet<{ success: boolean; data?: SolicitudRecord[]; error?: string }>('getSolicitudes');
 
-    if (!error && data) {
-      return { success: true, data: data as SolicitudRecord[], source: 'supabase' };
+    if (res?.success && Array.isArray(res.data)) {
+      return { success: true, data: res.data, source: 'google' };
     }
-    console.warn('[DataService] Error listando solicitudes de Supabase:', error);
+    console.warn('[DataService] Error listando solicitudes de Google Sheets:', res?.error);
   } catch (err) {
-    console.error('[DataService] Error de conexión:', err);
+    console.error('[DataService] Error de conexión con Google Sheets:', err);
   }
 
   return { success: true, data: [], source: 'local' };
 }
 
 /**
- * 7. Eliminar Registro de Solicitud en Supabase
+ * 7. Eliminar Registro de Solicitud en Google Sheets
  */
 export async function deleteSolicitudRecord(id: string): Promise<{ success: boolean; error?: string }> {
   try {
-    const { error } = await supabase
-      .from('solicitudes_licencia')
-      .delete()
-      .eq('id', id);
+    const data = await apiPost<{ success: boolean; error?: string }>({
+      action: 'deleteSolicitud',
+      id
+    });
 
-    if (error) {
-      console.error('[DataService] Error al eliminar registro:', error);
-      return { success: false, error: error.message };
+    if (!data?.success) {
+      console.error('[DataService] Error al eliminar registro en Google Sheets:', data?.error);
+      return { success: false, error: data?.error || 'Error al eliminar registro.' };
     }
 
     return { success: true };

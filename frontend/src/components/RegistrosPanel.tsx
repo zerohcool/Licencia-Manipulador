@@ -26,7 +26,7 @@ export const RegistrosPanel: React.FC<RegistrosPanelProps> = ({
   const [registros, setRegistros] = useState<SolicitudRegistro[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [source, setSource] = useState<'supabase' | 'local'>('supabase');
+  const [source, setSource] = useState<'google' | 'local'>('google');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedRegistro, setSelectedRegistro] = useState<SolicitudRegistro | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -44,11 +44,11 @@ export const RegistrosPanel: React.FC<RegistrosPanelProps> = ({
         setRegistros(res.data);
         setSource(res.source);
       } else {
-        setError('No se pudieron cargar los registros de Supabase.');
+        setError('No se pudieron cargar los registros de Google Sheets.');
       }
     } catch (err: any) {
       console.error(err);
-      setError('Error al conectar con Supabase.');
+      setError('Error al conectar con Google Sheets.');
     } finally {
       setLoading(false);
     }
@@ -126,11 +126,11 @@ export const RegistrosPanel: React.FC<RegistrosPanelProps> = ({
             padding: '0.3rem 0.75rem',
             borderRadius: '20px',
             fontWeight: 600,
-            backgroundColor: source === 'supabase' ? 'hsl(142, 70%, 93%)' : 'hsl(45, 95%, 93%)',
-            color: source === 'supabase' ? 'hsl(142, 70%, 25%)' : 'hsl(45, 90%, 25%)',
-            border: `1px solid ${source === 'supabase' ? 'hsl(142, 70%, 75%)' : 'hsl(45, 90%, 75%)'}`
+            backgroundColor: source === 'google' ? 'hsl(142, 70%, 93%)' : 'hsl(45, 95%, 93%)',
+            color: source === 'google' ? 'hsl(142, 70%, 25%)' : 'hsl(45, 90%, 25%)',
+            border: `1px solid ${source === 'google' ? 'hsl(142, 70%, 75%)' : 'hsl(45, 90%, 75%)'}`
           }}>
-            {source === 'supabase' ? '☁️ Supabase (Dashboard KPI)' : '💾 Almacenamiento Local'}
+            {source === 'google' ? '📊 Google Sheets / Drive' : '💾 Almacenamiento Local'}
           </span>
           <button 
             type="button" 

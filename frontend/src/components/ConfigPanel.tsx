@@ -180,13 +180,13 @@ export default function ConfigPanel({ onConfigChange, onLogoutAdmin }: ConfigPan
       const res = await saveRemoteConfig(updatedConfig);
       if (res.success) {
         setConfig(updatedConfig);
-        showMsg('Configuración guardada en Supabase exitosamente.', 'success');
+        showMsg('Configuración guardada en Google Sheets exitosamente.', 'success');
         onConfigChange();
       } else {
-        showMsg(res.error || 'Error al guardar configuración en Supabase.', 'error');
+        showMsg(res.error || 'Error al guardar configuración en Google Sheets.', 'error');
       }
     } catch {
-      showMsg('Error de conexión al guardar configuración en Supabase.', 'error');
+      showMsg('Error de conexión al guardar configuración en Google Sheets.', 'error');
     }
   };
 
@@ -213,26 +213,26 @@ export default function ConfigPanel({ onConfigChange, onLogoutAdmin }: ConfigPan
       const required = config?.variableMappings?.map(v => v.wordPlaceholder) || [];
       const analysis = analyzeDocxVariablesInBrowser(arrayBuf, required);
 
-      // 2. Guardar en Supabase permanentemente
+      // 2. Guardar en Google Drive permanentemente
       const res = await uploadActiveTemplate(selectedFile);
       if (res.success) {
         setUploadResult({
           success: true,
           analysis
         });
-        showMsg('Plantilla subida y guardada permanentemente en Supabase.', 'success');
+        showMsg('Plantilla subida y guardada permanentemente en Google Drive.', 'success');
         loadConfig(); // Recargar datos
         setSelectedFile(null);
       } else {
         setUploadResult({
           success: false,
-          error: res.error || 'Error al guardar en Supabase'
+          error: res.error || 'Error al guardar en Google Drive'
         });
       }
     } catch (err: any) {
       setUploadResult({
         success: false,
-        error: 'Error al procesar y subir la plantilla a Supabase.'
+        error: 'Error al procesar y subir la plantilla a Google Drive.'
       });
     } finally {
       setUploadingDocId(null);
@@ -253,7 +253,7 @@ export default function ConfigPanel({ onConfigChange, onLogoutAdmin }: ConfigPan
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch (err) {
-      alert('Error al descargar la plantilla desde Supabase.');
+      alert('Error al descargar la plantilla desde Google Drive.');
     }
   };
 
@@ -623,7 +623,7 @@ export default function ConfigPanel({ onConfigChange, onLogoutAdmin }: ConfigPan
                   <a 
                     href="#descargar-muestra"
                     onClick={handleDownloadSampleTemplate}
-                    title="Descargar plantilla maestra actual con sus MERGEFIELD desde Supabase"
+                    title="Descargar plantilla maestra actual con sus MERGEFIELD desde Google Drive"
                     style={{ 
                       display: 'inline-flex', 
                       alignItems: 'center', 
