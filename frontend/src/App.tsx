@@ -615,7 +615,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="main-content">
+      <main className={`main-content ${view === 'registros' ? 'main-content--wide' : ''}`}>
         {view === 'config' ? (
           <ConfigPanel 
             onConfigChange={loadConfig} 
