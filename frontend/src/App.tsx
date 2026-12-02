@@ -4,7 +4,7 @@ import ConfigPanel from './components/ConfigPanel';
 import { DatePicker } from './components/DatePicker';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { RegistrosPanel } from './components/RegistrosPanel';
-import { getRemoteConfig, saveSolicitudRecord, getActiveTemplate } from './services/dataService';
+import { getRemoteConfig, saveSolicitudRecord, getActiveTemplate, saveGeneratedDocument } from './services/dataService';
 import { fillMergeFieldsInBrowser, buildMergeData } from './utils/docxProcessor';
 import comunasChileData from './data/comunasChile.json';
 import defaultConfig from './data/defaultConfig.json';
@@ -156,6 +156,7 @@ export default function App() {
   // Estados de generación directa en cliente y Google Sheets/Drive
   const [downloadBlobUrl, setDownloadBlobUrl] = useState<string | null>(null);
   const [downloadFilename, setDownloadFilename] = useState<string>('Solicitud_Licencia.docm');
+  const [driveBackupSaved, setDriveBackupSaved] = useState<boolean>(false);
 
   useEffect(() => {
     loadConfig();
@@ -417,14 +418,26 @@ export default function App() {
       const mergeData = buildMergeData(payload, config);
       const generatedBlob = fillMergeFieldsInBrowser(tpl.binary, mergeData);
 
-      // 4. Crear ObjectURL para descarga directa
+      // Formato de nombre: Nombre - Fecha (dd-mm-yyyy) - Tipo Documento.docm
+      const sanitizeFilePart = (str: string) =>
+        str.trim().replace(/[\/\\:*?"<>|]/g, '').replace(/\s+/g, ' ');
+      const tipoDocumento =
+        config.documentTypes.find(d => d.id === formData.documentTypeId)?.name || 'Solicitud de Licencia';
+      const filename = `${sanitizeFilePart(formData.Nombre_Completo)} - ${payload.Fecha_Actual} - ${sanitizeFilePart(tipoDocumento)}.docm`;
+
+      // 4. Guardar copia del documento Word (.docm) en la carpeta de Google Drive
+      setLoadingMessage('Guardando copia del documento en Google Drive...');
+      const driveRes = await saveGeneratedDocument(generatedBlob, filename);
+      setDriveBackupSaved(!!driveRes.success);
+      if (!driveRes.success) {
+        console.warn('[App] No se pudo guardar copia en Google Drive:', driveRes.error);
+      }
+
+      // 5. Crear ObjectURL para descarga directa
       if (downloadBlobUrl) {
         URL.revokeObjectURL(downloadBlobUrl);
       }
       const blobUrl = URL.createObjectURL(generatedBlob);
-      const cleanRut = formData.Rut_.replace(/[^0-9kK]/g, '');
-      const cleanName = formData.Nombre_Completo.trim().replace(/\s+/g, '_');
-      const filename = `Solicitud_Licencia_${cleanRut}_${cleanName}.docm`;
 
       setDownloadBlobUrl(blobUrl);
       setDownloadFilename(filename);
@@ -443,6 +456,7 @@ export default function App() {
       URL.revokeObjectURL(downloadBlobUrl);
       setDownloadBlobUrl(null);
     }
+    setDriveBackupSaved(false);
     setFormData({
       ...initialFormState,
       documentTypeId: config?.documentTypes[0]?.id || '',
@@ -1080,8 +1094,11 @@ export default function App() {
                               <strong style={{ color: 'var(--text-secondary)' }}>HSEC Asignado:</strong>
                               <div style={{ color: 'var(--text-primary)' }}>{selectedHsecA?.name}</div>
                             </div>
-                            <div style={{ marginTop: '0.5rem', padding: '0.5rem', background: '#ecfdf5', borderRadius: '6px', color: '#065f46', fontSize: '0.8rem' }}>
-                              ✓ Registro guardado en Google Sheets (Disponible en Historial de Registros)
+                            <div style={{ marginTop: '0.5rem', padding: '0.5rem', background: '#ecfdf5', borderRadius: '6px', color: '#065f46', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                              <div>✓ Registro guardado en Google Sheets (Disponible en Historial de Registros)</div>
+                              {driveBackupSaved && (
+                                <div>✓ Copia del documento Word (.docm) guardada en Google Drive</div>
+                              )}
                             </div>
                           </div>
                         </div>

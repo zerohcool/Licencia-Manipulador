@@ -244,3 +244,31 @@ export async function deleteSolicitudRecord(id: string): Promise<{ success: bool
     return { success: false, error: err.message };
   }
 }
+
+/**
+ * 8. Guardar copia del documento Word (.docm) generado en la carpeta de Google Drive
+ */
+export async function saveGeneratedDocument(
+  blob: Blob,
+  filename: string
+): Promise<{ success: boolean; fileId?: string; fileUrl?: string; error?: string }> {
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    const base64 = encodeUint8ArrayToBase64(new Uint8Array(arrayBuffer));
+
+    const data = await apiPost<{ success: boolean; fileId?: string; fileUrl?: string; error?: string }>({
+      action: 'saveGeneratedDocument',
+      filename,
+      archivo_base64: base64
+    });
+
+    if (!data?.success) {
+      console.error('[DataService] Error al guardar copia .docm en Google Drive:', data?.error);
+      return { success: false, error: data?.error || 'Error al guardar copia en Google Drive.' };
+    }
+
+    return { success: true, fileId: data.fileId, fileUrl: data.fileUrl };
+  } catch (err: any) {
+    return { success: false, error: err.message || 'Error de conexión con Google Drive.' };
+  }
+}
