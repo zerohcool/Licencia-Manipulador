@@ -190,8 +190,8 @@ function doPost(e) {
     if (action === 'saveSolicitud') {
       const rec = body.record || {};
       const sheet = getSolicitudesSheet();
-      const id = Utilities.getUuid();
-      const createdAt = new Date().toISOString();
+      const id = rec.id || Utilities.getUuid();
+      const createdAt = rec.created_at || new Date().toISOString();
 
       const row = [
         id,
