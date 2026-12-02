@@ -300,3 +300,20 @@ export function buildMergeData(formData: Record<string, any>, config: any): Reco
 
   return mergeData;
 }
+
+/**
+ * Genera el nombre estandarizado del documento:
+ * Nombre - Fecha (dd-mm-yyyy) - Tipo Documento.docm
+ */
+export function buildSolicitudFilename(
+  nombre: string,
+  fechaDDMMYYYY: string,
+  tipoDocumento: string
+): string {
+  const sanitize = (str: string) =>
+    (str || '').trim().replace(/[\/\\:*?"<>|]/g, '').replace(/\s+/g, ' ');
+  const cleanName = sanitize(nombre) || 'Solicitante';
+  const cleanDate = sanitize(fechaDDMMYYYY) || 'Sin-Fecha';
+  const cleanType = sanitize(tipoDocumento) || 'Solicitud de Licencia';
+  return `${cleanName} - ${cleanDate} - ${cleanType}.docm`;
+}

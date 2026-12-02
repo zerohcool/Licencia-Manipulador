@@ -5,9 +5,17 @@ import { DatePicker } from './components/DatePicker';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { RegistrosPanel } from './components/RegistrosPanel';
 import { getRemoteConfig, saveSolicitudRecord, getActiveTemplate, saveGeneratedDocument } from './services/dataService';
-import { fillMergeFieldsInBrowser, buildMergeData } from './utils/docxProcessor';
+import { fillMergeFieldsInBrowser, buildMergeData, buildSolicitudFilename } from './utils/docxProcessor';
 import comunasChileData from './data/comunasChile.json';
 import defaultConfig from './data/defaultConfig.json';
+
+interface GeneratedDocumentItem {
+  docTypeId: string;
+  tipoDocumento: string;
+  filename: string;
+  blobUrl: string;
+  driveSaved: boolean;
+}
 
 interface ComunaInfo {
   comuna: string;
@@ -154,9 +162,10 @@ export default function App() {
   const [apiError, setApiError] = useState<string | null>(null);
 
   // Estados de generación directa en cliente y Google Sheets/Drive
-  const [downloadBlobUrl, setDownloadBlobUrl] = useState<string | null>(null);
-  const [downloadFilename, setDownloadFilename] = useState<string>('Solicitud_Licencia.docm');
-  const [driveBackupSaved, setDriveBackupSaved] = useState<boolean>(false);
+  const [selectedDocumentTypeIds, setSelectedDocumentTypeIds] = useState<string[]>([
+    defaultConfig.documentTypes[0]?.id || ''
+  ].filter(Boolean));
+  const [generatedDocs, setGeneratedDocs] = useState<GeneratedDocumentItem[]>([]);
 
   useEffect(() => {
     loadConfig();
@@ -168,9 +177,14 @@ export default function App() {
       const res = await getRemoteConfig();
       if (res.config) {
         setConfig(res.config);
+        const firstDocId = res.config.documentTypes[0]?.id || '';
+        setSelectedDocumentTypeIds(prev => {
+          const valid = prev.filter(id => res.config.documentTypes.some((d: any) => d.id === id));
+          return valid.length > 0 ? valid : (firstDocId ? [firstDocId] : []);
+        });
         setFormData(prev => ({
           ...prev,
-          documentTypeId: prev.documentTypeId || res.config.documentTypes[0]?.id || '',
+          documentTypeId: prev.documentTypeId || firstDocId,
           companyWorkplaceId: prev.companyWorkplaceId || res.config.companyWorkplaces[0]?.id || '',
           hsecAId: prev.hsecAId || res.config.hsecProfessionals[0]?.id || ''
         }));
@@ -210,7 +224,7 @@ export default function App() {
     setView('form');
   };
 
-  const handleLoadRegistro = (datos: Record<string, any>, nombre: string, rut: string) => {
+  const handleLoadRegistro = (datos: Record<string, any>, nombre: string, rut: string, motivo?: string) => {
     // Normalizar teléfono para que en el formulario solo se carguen los 8 dígitos
     let cleanFono = '';
     if (datos.Fono_) {
@@ -218,20 +232,61 @@ export default function App() {
       cleanFono = allDigits.length >= 8 ? allDigits.slice(-8) : allDigits;
     }
 
+    // Resolver tipo de licencia del registro cargado
+    let resolvedDocTypeId = datos.documentTypeId || '';
+    if (config?.documentTypes?.length) {
+      const byId = config.documentTypes.find(d => d.id === resolvedDocTypeId);
+      if (!byId && motivo) {
+        const byName = config.documentTypes.find(
+          d => d.name.trim().toLowerCase() === motivo.trim().toLowerCase()
+        );
+        resolvedDocTypeId = byName?.id || config.documentTypes[0]?.id || '';
+      } else if (!byId) {
+        resolvedDocTypeId = config.documentTypes[0]?.id || '';
+      }
+    }
+
+    setSelectedDocumentTypeIds(resolvedDocTypeId ? [resolvedDocTypeId] : []);
     setFormData(prev => ({
       ...prev,
       ...datos,
+      documentTypeId: resolvedDocTypeId || prev.documentTypeId,
       Fono_: cleanFono
     }));
     setErrors(prev => {
       const copy = { ...prev };
       delete copy.Fono_;
+      delete copy.documentTypeId;
       return copy;
     });
     setCurrentStep(0);
     setView('form');
     setLoadedAlert({ nombre, rut });
     setTimeout(() => setLoadedAlert(null), 8000);
+  };
+
+  const handleToggleDocumentType = (docId: string) => {
+    setSelectedDocumentTypeIds(prev => {
+      let next: string[];
+      if (prev.includes(docId)) {
+        next = prev.filter(id => id !== docId);
+      } else {
+        if (prev.length >= 2) {
+          return prev;
+        }
+        next = [...prev, docId];
+      }
+      setFormData(f => ({ ...f, documentTypeId: next[0] || '' }));
+      return next;
+    });
+
+    if (errors.documentTypeId) {
+      setErrors(prev => {
+        const copy = { ...prev };
+        delete copy.documentTypeId;
+        return copy;
+      });
+    }
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement> | { target: { name: string; value: string; type?: string } }) => {
@@ -330,7 +385,11 @@ export default function App() {
       }
     } else if (stepIndex === 2) {
       // Validaciones Paso 3: Solicitud y Trabajo
-      if (!formData.documentTypeId) newErrors.documentTypeId = 'El tipo de documento es requerido.';
+      if (selectedDocumentTypeIds.length === 0) {
+        newErrors.documentTypeId = 'Debe seleccionar al menos un tipo de licencia (máximo 2).';
+      } else if (selectedDocumentTypeIds.length > 2) {
+        newErrors.documentTypeId = 'Solo puede seleccionar un máximo de 2 tipos de licencia por solicitud.';
+      }
       if (!formData.companyWorkplaceId) newErrors.companyWorkplaceId = 'La empresa y faena es requerida.';
       if (!formData.Cargo.trim()) newErrors.Cargo = 'El cargo es requerido.';
       if (!formData.hsecAId) newErrors.hsecAId = 'Debe seleccionar un profesional HSEC principal.';
@@ -351,10 +410,10 @@ export default function App() {
   };
 
   const handleSubmit = async () => {
-    if (!config) return;
+    if (!config || selectedDocumentTypeIds.length === 0) return;
     setLoading(true);
     setApiError(null);
-    setLoadingMessage('Guardando registro de la solicitud en Google Sheets...');
+    setLoadingMessage('Obteniendo plantilla oficial desde Google Drive...');
 
     // Buscar información extendida para el Mail Merge
     const hsecA = config.hsecProfessionals.find(h => h.id === formData.hsecAId);
@@ -370,23 +429,19 @@ export default function App() {
       ? `EMPRESA ${selectedCompanyWorkplace.companyName} (RUT: ${selectedCompanyWorkplace.companyRut}), FAENA ${selectedCompanyWorkplace.workplaceName}, COMUNA DE ${selectedCompanyWorkplace.comuna}`
       : '';
 
-    // Preparar el cuerpo de envío combinando datos dinámicos de config
-    const payload = {
-      ...formData,
-      // Fechas en formato dd-mm-yyyy garantizado
-      Fecha_nacimiento: formatDateToDDMMYYYY(formData.Fecha_nacimiento),
-      Fecha_Actual: formatDateToDDMMYYYY(new Date()),
+    const fechaActual = formatDateToDDMMYYYY(new Date());
+    const fechaNacimiento = formatDateToDDMMYYYY(formData.Fecha_nacimiento);
 
-      // Teléfono formateado final
+    // Base del cuerpo de envío compartida para cada tipo de licencia seleccionado
+    const basePayload = {
+      ...formData,
+      Fecha_nacimiento: fechaNacimiento,
+      Fecha_Actual: fechaActual,
       Fono_: telefonoFormateado,
-      
-      // Auto-rellenar con HSEC de config
       nombre_Prevensionista_: hsecA ? hsecA.name : '',
       Rut_prevensionista_: hsecA ? hsecA.rut : '',
       SNS_: hsecA ? hsecA.sns : '',
       Resolucion_: hsecA ? hsecA.resolution : '',
-
-      // Auto-rellenar lugar de trabajo (Empresa y Faena)
       companyName: selectedCompanyWorkplace ? selectedCompanyWorkplace.companyName : '',
       companyRut: selectedCompanyWorkplace ? selectedCompanyWorkplace.companyRut : '',
       workplaceName: selectedCompanyWorkplace ? selectedCompanyWorkplace.workplaceName : '',
@@ -397,50 +452,70 @@ export default function App() {
     };
 
     try {
-      // 1. Guardar registro en Google Sheets (hoja Solicitudes)
-      await saveSolicitudRecord({
-        rut: formData.Rut_,
-        nombre_completo: formData.Nombre_Completo,
-        empresa: selectedCompanyWorkplace ? selectedCompanyWorkplace.companyName : '',
-        faena: selectedCompanyWorkplace ? selectedCompanyWorkplace.workplaceName : '',
-        comuna: formData.Comuna,
-        cargo_desempeno: formData.Cargo,
-        motivo_solicitud: config.documentTypes.find(d => d.id === formData.documentTypeId)?.name || 'Solicitud de Licencia',
-        datos_formulario: payload
-      });
-
-      // 2. Obtener plantilla activa (.docm) desde Google Drive
-      setLoadingMessage('Obteniendo plantilla oficial desde Google Drive...');
+      // 1. Obtener plantilla activa (.docm) desde Google Drive (una sola vez)
       const tpl = await getActiveTemplate();
 
-      // 3. Rellenar campos MERGEFIELD directamente en el navegador
-      setLoadingMessage('Completando campos del documento Word...');
-      const mergeData = buildMergeData(payload, config);
-      const generatedBlob = fillMergeFieldsInBrowser(tpl.binary, mergeData);
+      // Revocar ObjectURLs previos si existían
+      generatedDocs.forEach(doc => URL.revokeObjectURL(doc.blobUrl));
 
-      // Formato de nombre: Nombre - Fecha (dd-mm-yyyy) - Tipo Documento.docm
-      const sanitizeFilePart = (str: string) =>
-        str.trim().replace(/[\/\\:*?"<>|]/g, '').replace(/\s+/g, ' ');
-      const tipoDocumento =
-        config.documentTypes.find(d => d.id === formData.documentTypeId)?.name || 'Solicitud de Licencia';
-      const filename = `${sanitizeFilePart(formData.Nombre_Completo)} - ${payload.Fecha_Actual} - ${sanitizeFilePart(tipoDocumento)}.docm`;
+      const results: GeneratedDocumentItem[] = [];
+      const totalDocs = selectedDocumentTypeIds.length;
 
-      // 4. Guardar copia del documento Word (.docm) en la carpeta de Google Drive
-      setLoadingMessage('Guardando copia del documento en Google Drive...');
-      const driveRes = await saveGeneratedDocument(generatedBlob, filename);
-      setDriveBackupSaved(!!driveRes.success);
-      if (!driveRes.success) {
-        console.warn('[App] No se pudo guardar copia en Google Drive:', driveRes.error);
+      for (let i = 0; i < totalDocs; i++) {
+        const docTypeId = selectedDocumentTypeIds[i];
+        const docTypeObj = config.documentTypes.find(d => d.id === docTypeId);
+        const tipoDocumento = docTypeObj?.name || 'Solicitud de Licencia';
+        const prefix = totalDocs > 1 ? `[${i + 1}/${totalDocs}] ` : '';
+
+        const payload = {
+          ...basePayload,
+          documentTypeId: docTypeId
+        };
+
+        // 2. Guardar registro independiente en Google Sheets (hoja Solicitudes)
+        setLoadingMessage(`${prefix}Guardando registro (${tipoDocumento}) en Google Sheets...`);
+        await saveSolicitudRecord({
+          rut: formData.Rut_,
+          nombre_completo: formData.Nombre_Completo,
+          empresa: selectedCompanyWorkplace ? selectedCompanyWorkplace.companyName : '',
+          faena: selectedCompanyWorkplace ? selectedCompanyWorkplace.workplaceName : '',
+          comuna: formData.Comuna,
+          cargo_desempeno: formData.Cargo,
+          motivo_solicitud: tipoDocumento,
+          datos_formulario: payload
+        });
+
+        // 3. Rellenar campos MERGEFIELD directamente en el navegador
+        setLoadingMessage(`${prefix}Generando documento Word (${tipoDocumento})...`);
+        const mergeData = buildMergeData(payload, config);
+        const generatedBlob = fillMergeFieldsInBrowser(tpl.binary, mergeData);
+
+        // Formato de nombre: Nombre - Fecha (dd-mm-yyyy) - Tipo Documento.docm
+        const filename = buildSolicitudFilename(
+          formData.Nombre_Completo,
+          fechaActual,
+          tipoDocumento
+        );
+
+        // 4. Guardar copia del documento Word (.docm) en la carpeta de Google Drive
+        setLoadingMessage(`${prefix}Guardando copia (${tipoDocumento}) en Google Drive...`);
+        const driveRes = await saveGeneratedDocument(generatedBlob, filename);
+        if (!driveRes.success) {
+          console.warn(`[App] No se pudo guardar copia en Google Drive (${tipoDocumento}):`, driveRes.error);
+        }
+
+        // 5. Crear ObjectURL para descarga directa
+        const blobUrl = URL.createObjectURL(generatedBlob);
+        results.push({
+          docTypeId,
+          tipoDocumento,
+          filename,
+          blobUrl,
+          driveSaved: !!driveRes.success
+        });
       }
 
-      // 5. Crear ObjectURL para descarga directa
-      if (downloadBlobUrl) {
-        URL.revokeObjectURL(downloadBlobUrl);
-      }
-      const blobUrl = URL.createObjectURL(generatedBlob);
-
-      setDownloadBlobUrl(blobUrl);
-      setDownloadFilename(filename);
+      setGeneratedDocs(results);
       setCurrentStep(4);
     } catch (err: any) {
       console.error('Error generando documento:', err);
@@ -452,19 +527,31 @@ export default function App() {
   };
 
   const handleReset = () => {
-    if (downloadBlobUrl) {
-      URL.revokeObjectURL(downloadBlobUrl);
-      setDownloadBlobUrl(null);
-    }
-    setDriveBackupSaved(false);
+    generatedDocs.forEach(doc => URL.revokeObjectURL(doc.blobUrl));
+    setGeneratedDocs([]);
+    const firstDocId = config?.documentTypes[0]?.id || '';
+    setSelectedDocumentTypeIds(firstDocId ? [firstDocId] : []);
     setFormData({
       ...initialFormState,
-      documentTypeId: config?.documentTypes[0]?.id || '',
+      documentTypeId: firstDocId,
       companyWorkplaceId: config?.companyWorkplaces[0]?.id || '',
       hsecAId: config?.hsecProfessionals[0]?.id || ''
     });
     setApiError(null);
     setCurrentStep(0);
+  };
+
+  const handleDownloadAllDocs = () => {
+    generatedDocs.forEach((doc, idx) => {
+      setTimeout(() => {
+        const a = document.createElement('a');
+        a.href = doc.blobUrl;
+        a.download = doc.filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, idx * 350);
+    });
   };
 
   // Obtener HSEC seleccionado para mostrar de solo lectura
@@ -536,6 +623,7 @@ export default function App() {
           />
         ) : view === 'registros' ? (
           <RegistrosPanel
+            config={config}
             onLoadRegistro={handleLoadRegistro}
             onBackToForm={() => setView('form')}
           />
@@ -594,7 +682,11 @@ export default function App() {
               {loading ? (
                 <div className="loading-overlay">
                   <div className="spinner"></div>
-                  <h3 style={{ fontWeight: 600 }}>Generando Solicitud Word & PDF</h3>
+                  <h3 style={{ fontWeight: 600 }}>
+                    {selectedDocumentTypeIds.length > 1
+                      ? 'Generando 2 Solicitudes Word (.docm)'
+                      : 'Generando Solicitud Word (.docm)'}
+                  </h3>
                   <p style={{ color: 'var(--text-secondary)', textAlign: 'center' }}>{loadingMessage}</p>
                 </div>
               ) : apiError ? (
@@ -825,12 +917,88 @@ export default function App() {
                       
                       <div className="form-grid">
                         <div className="form-group full-width">
-                          <label>Tipo de Documento / Licencia <span className="required-dot">*</span></label>
-                          <select name="documentTypeId" value={formData.documentTypeId} onChange={handleChange}>
-                            {config?.documentTypes.map(d => (
-                              <option key={d.id} value={d.id}>{d.name}</option>
-                            ))}
-                          </select>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.35rem' }}>
+                            <label style={{ margin: 0 }}>
+                              Tipo de Documento / Licencia <span className="required-dot">*</span>
+                            </label>
+                            <span style={{
+                              fontSize: '0.78rem',
+                              fontWeight: 600,
+                              padding: '0.2rem 0.65rem',
+                              borderRadius: '999px',
+                              background: selectedDocumentTypeIds.length > 0 ? 'var(--primary-light)' : '#fee2e2',
+                              color: selectedDocumentTypeIds.length > 0 ? 'var(--primary)' : '#b91c1c'
+                            }}>
+                              Seleccionadas: {selectedDocumentTypeIds.length} / 2 (puede elegir hasta 2)
+                            </span>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem' }}>
+                            {config?.documentTypes.map(d => {
+                              const isSelected = selectedDocumentTypeIds.includes(d.id);
+                              const isLimitReached = !isSelected && selectedDocumentTypeIds.length >= 2;
+                              return (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  onClick={() => handleToggleDocumentType(d.id)}
+                                  disabled={isLimitReached}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    padding: '0.85rem 1rem',
+                                    borderRadius: 'var(--radius-md)',
+                                    border: isSelected ? '2px solid var(--primary)' : '1px solid var(--border)',
+                                    background: isSelected ? 'var(--primary-light)' : 'var(--bg-input)',
+                                    color: 'var(--text-primary)',
+                                    cursor: isLimitReached ? 'not-allowed' : 'pointer',
+                                    opacity: isLimitReached ? 0.5 : 1,
+                                    textAlign: 'left',
+                                    transition: 'all 0.15s ease',
+                                    fontFamily: 'inherit'
+                                  }}
+                                >
+                                  <span style={{
+                                    width: '22px',
+                                    height: '22px',
+                                    borderRadius: '6px',
+                                    border: isSelected ? '2px solid var(--primary)' : '2px solid var(--text-secondary)',
+                                    background: isSelected ? 'var(--primary)' : 'white',
+                                    color: 'white',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    fontSize: '0.8rem',
+                                    fontWeight: 700,
+                                    flexShrink: 0
+                                  }}>
+                                    {isSelected ? '✓' : ''}
+                                  </span>
+                                  <span style={{ fontWeight: isSelected ? 700 : 500, fontSize: '0.92rem', lineHeight: 1.3 }}>
+                                    {d.name}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          {selectedDocumentTypeIds.length === 2 && (
+                            <div style={{
+                              marginTop: '0.6rem',
+                              padding: '0.6rem 0.9rem',
+                              background: '#eff6ff',
+                              border: '1px solid #bfdbfe',
+                              borderRadius: 'var(--radius-md)',
+                              color: '#1e40af',
+                              fontSize: '0.82rem',
+                              fontWeight: 500
+                            }}>
+                              ℹ️ Se generarán <strong>2 documentos Word (.docm) distintos</strong> y <strong>2 registros independientes</strong> en el historial (uno para cada licencia seleccionada).
+                            </div>
+                          )}
+
+                          {errors.documentTypeId && <span className="error-message">{errors.documentTypeId}</span>}
                         </div>
 
                         <div className="form-group full-width">
@@ -938,7 +1106,9 @@ export default function App() {
                   {currentStep === 3 && (
                     <div>
                       <h2 className="step-title">Confirmar y Rellenar</h2>
-                      <p className="step-subtitle">Verifique la información consolidada antes de lanzar la generación de PDF.</p>
+                      <p className="step-subtitle">
+                        Verifique la información consolidada antes de generar {selectedDocumentTypeIds.length > 1 ? 'los 2 documentos Word (.docm)' : 'el documento Word (.docm)'}.
+                      </p>
                       
                       <div className="summary-grid">
                         <div className="summary-group">
@@ -962,8 +1132,15 @@ export default function App() {
                           <div className="summary-value">+56 9 {formData.Fono_.slice(0, 4)} {formData.Fono_.slice(4)}</div>
                         </div>
                         <div className="summary-group">
-                          <div className="summary-label">Tipo Documento</div>
-                          <div className="summary-value">{config?.documentTypes.find(d => d.id === formData.documentTypeId)?.name}</div>
+                          <div className="summary-label">
+                            {selectedDocumentTypeIds.length > 1 ? 'Tipos de Licencia (2 documentos)' : 'Tipo de Licencia'}
+                          </div>
+                          <div className="summary-value" style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                            {selectedDocumentTypeIds.map(id => {
+                              const docName = config?.documentTypes.find(d => d.id === id)?.name || id;
+                              return <span key={id}>• {docName}</span>;
+                            })}
+                          </div>
                         </div>
                         <div className="summary-group">
                           <div className="summary-label">Empresa / Faena</div>
@@ -987,46 +1164,70 @@ export default function App() {
                   {currentStep === 4 && (
                     <div>
                       <h2 className="step-title" style={{ color: 'var(--success)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <span>✓</span> ¡Documento Generado Exitosamente!
+                        <span>✓</span> {generatedDocs.length > 1 ? `¡${generatedDocs.length} Documentos Generados Exitosamente!` : '¡Documento Generado Exitosamente!'}
                       </h2>
                       <p className="step-subtitle">
-                        La solicitud ha sido registrada en Google Sheets y el archivo oficial Word (.docm) ha sido generado con todos los datos combinados.
+                        {generatedDocs.length > 1
+                          ? `Se han guardado ${generatedDocs.length} registros independientes en Google Sheets y se generaron los ${generatedDocs.length} archivos oficiales Word (.docm) con todos los datos combinados.`
+                          : 'La solicitud ha sido registrada en Google Sheets y el archivo oficial Word (.docm) ha sido generado con todos los datos combinados.'}
                       </p>
                       
                       <div className="result-container" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1.5rem', marginTop: '1.5rem' }}>
                         <div className="result-info" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                           <p style={{ fontSize: '0.92rem', color: 'var(--text-secondary)', lineHeight: 1.5, margin: 0 }}>
-                            Haz clic a continuación para descargar el documento oficial con todos los campos del solicitante y de faena rellenados.
+                            {generatedDocs.length > 1
+                              ? 'Haz clic a continuación para descargar cada uno de los documentos oficiales generados:'
+                              : 'Haz clic a continuación para descargar el documento oficial con todos los campos del solicitante y de faena rellenados.'}
                           </p>
                           
-                          <div className="download-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', marginTop: '0.5rem' }}>
-                            <a 
-                              href={downloadBlobUrl || '#'}
-                              download={downloadFilename}
-                              className="btn btn-download btn-download-word"
-                              style={{ 
-                                padding: '1rem 1.25rem', 
-                                borderRadius: '10px', 
-                                textDecoration: 'none',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                background: '#1d4ed8',
-                                color: 'white',
-                                boxShadow: '0 4px 12px rgba(29, 78, 216, 0.25)',
-                                cursor: 'pointer'
-                              }}
-                            >
-                              <div>
-                                <div style={{ fontWeight: 700, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                  <span>📥</span> Descargar Documento Word (.docm)
+                          <div className="download-options" style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem', marginTop: '0.25rem' }}>
+                            {generatedDocs.map((doc) => (
+                              <a 
+                                key={doc.docTypeId}
+                                href={doc.blobUrl}
+                                download={doc.filename}
+                                className="btn btn-download btn-download-word"
+                                style={{ 
+                                  padding: '1rem 1.25rem', 
+                                  borderRadius: '10px', 
+                                  textDecoration: 'none',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  background: '#1d4ed8',
+                                  color: 'white',
+                                  boxShadow: '0 4px 12px rgba(29, 78, 216, 0.25)',
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontWeight: 700, fontSize: '1.02rem', display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <span>📥</span> Descargar — {doc.tipoDocumento}
+                                  </div>
+                                  <span style={{ fontSize: '0.78rem', opacity: 0.9, wordBreak: 'break-word', display: 'block', marginTop: '0.15rem' }}>
+                                    {doc.filename}
+                                  </span>
                                 </div>
-                                <span style={{ fontSize: '0.8rem', opacity: 0.9 }}>
-                                  {downloadFilename}
-                                </span>
-                              </div>
-                              <span style={{ fontSize: '1.5rem', marginLeft: '1rem' }}>↓</span>
-                            </a>
+                                <span style={{ fontSize: '1.5rem', marginLeft: '1rem', flexShrink: 0 }}>↓</span>
+                              </a>
+                            ))}
+
+                            {generatedDocs.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={handleDownloadAllDocs}
+                                className="btn btn-primary"
+                                style={{
+                                  padding: '0.75rem 1rem',
+                                  fontSize: '0.92rem',
+                                  fontWeight: 700,
+                                  background: '#0f766e',
+                                  borderColor: '#0f766e'
+                                }}
+                              >
+                                📦 Descargar los {generatedDocs.length} Documentos (.docm)
+                              </button>
+                            )}
                           </div>
 
                           <div style={{
@@ -1043,7 +1244,7 @@ export default function App() {
                               <span>📋</span> Instrucciones de Envío
                             </div>
                             <p style={{ margin: '0 0 0.6rem 0', fontWeight: 500 }}>
-                              Se debe descargar este documento y enviarlo por correo a su administrativo adjuntando:
+                              Se debe descargar {generatedDocs.length > 1 ? 'estos documentos y enviarlos' : 'este documento y enviarlo'} por correo a su administrativo adjuntando:
                             </p>
                             <ul style={{ margin: 0, paddingLeft: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                               <li>Fotografía digital para credencial</li>
@@ -1071,7 +1272,7 @@ export default function App() {
                           boxShadow: '0 1px 3px rgba(0,0,0,0.05)'
                         }}>
                           <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-primary)', marginBottom: '0.75rem', borderBottom: '1px solid var(--border)', paddingBottom: '0.5rem' }}>
-                            📋 Resumen de la Solicitud Guardada
+                            📋 Resumen de {generatedDocs.length > 1 ? 'las Solicitudes Guardadas' : 'la Solicitud Guardada'}
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.6rem', fontSize: '0.85rem' }}>
                             <div>
@@ -1081,6 +1282,16 @@ export default function App() {
                             <div>
                               <strong style={{ color: 'var(--text-secondary)' }}>RUT:</strong>
                               <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{formData.Rut_}</div>
+                            </div>
+                            <div>
+                              <strong style={{ color: 'var(--text-secondary)' }}>
+                                {generatedDocs.length > 1 ? 'Licencias Solicitadas:' : 'Licencia Solicitada:'}
+                              </strong>
+                              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                                {generatedDocs.map(doc => (
+                                  <div key={doc.docTypeId}>• {doc.tipoDocumento}</div>
+                                ))}
+                              </div>
                             </div>
                             <div>
                               <strong style={{ color: 'var(--text-secondary)' }}>Empresa / Faena:</strong>
@@ -1095,9 +1306,17 @@ export default function App() {
                               <div style={{ color: 'var(--text-primary)' }}>{selectedHsecA?.name}</div>
                             </div>
                             <div style={{ marginTop: '0.5rem', padding: '0.5rem', background: '#ecfdf5', borderRadius: '6px', color: '#065f46', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-                              <div>✓ Registro guardado en Google Sheets (Disponible en Historial de Registros)</div>
-                              {driveBackupSaved && (
-                                <div>✓ Copia del documento Word (.docm) guardada en Google Drive</div>
+                              <div>
+                                ✓ {generatedDocs.length > 1
+                                  ? `${generatedDocs.length} registros guardados en Google Sheets (Disponibles en Historial de Registros)`
+                                  : 'Registro guardado en Google Sheets (Disponible en Historial de Registros)'}
+                              </div>
+                              {generatedDocs.some(d => d.driveSaved) && (
+                                <div>
+                                  ✓ {generatedDocs.filter(d => d.driveSaved).length > 1
+                                    ? `${generatedDocs.filter(d => d.driveSaved).length} copias Word (.docm) guardadas en Google Drive`
+                                    : 'Copia del documento Word (.docm) guardada en Google Drive'}
+                                </div>
                               )}
                             </div>
                           </div>
@@ -1126,7 +1345,7 @@ export default function App() {
                   </button>
                 ) : (
                   <button className="btn btn-primary" onClick={handleSubmit}>
-                    Generar Documento
+                    {selectedDocumentTypeIds.length > 1 ? 'Generar 2 Documentos' : 'Generar Documento'}
                   </button>
                 )}
               </div>
